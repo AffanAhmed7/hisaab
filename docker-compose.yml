@@ -10,6 +10,8 @@ services:
     environment:
       HISAAB_DATABASE_URL: postgresql://hisaab:${POSTGRES_PASSWORD:-hisaab-local-only}@db:5432/hisaab
       HISAAB_REDIS_URL: redis://redis:6379/0
+      # Images go to the apidata volume. For several API replicas, set HISAAB_BLOB_URL (and the
+      # AWS_* credentials) in .env to use S3 or Cloudflare R2 instead.
     ports: ["8000:8000"]
     volumes: [apidata:/data]
     depends_on:

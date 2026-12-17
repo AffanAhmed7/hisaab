@@ -1,7 +1,7 @@
 """Adapter contract tests: every implementation of a protocol must behave identically.
 
-Each test runs against the in-memory adapter and the real one (Postgres / Redis); the real
-variants skip when their service isn't configured (see conftest).
+Each test runs against the in-memory adapter and the real one (Postgres / Redis / S3). Postgres
+and Redis variants skip when their service isn't configured; S3 runs on in-process moto.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from app.infra.audits import AuditStatus, InMemoryAuditRepository
+from app.infra.blobs import LocalFileBlobStore, MemoryBlobStore, S3BlobStore
 from app.infra.event_log import InMemoryEventLog
 from app.schemas.events import AuditSummary, DoneEvent, ErrorEvent, ProgressEvent
 
@@ -120,3 +121,51 @@ async def test_streams_are_isolated_and_forgettable(log):
     await log.forget("a")
     await log.publish("a", DONE)
     assert await collect(log, "a") == [(1, "done")]  # a fresh stream after forget
+
+
+# ------------------------------------------------------------------ blob store
+@pytest.fixture(params=["memory", "local", "s3"])
+def blobs_impl(request: pytest.FixtureRequest, tmp_path) -> Any:
+    if request.param == "memory":
+        return MemoryBlobStore()
+    if request.param == "local":
+        return LocalFileBlobStore(tmp_path)
+    return S3BlobStore.from_url(
+        request.getfixturevalue("s3_bucket"),
+        endpoint=request.getfixturevalue("s3_endpoint"),
+        region="us-east-1",
+    )
+
+
+async def test_blob_round_trip_and_overwrite(blobs_impl):
+    await blobs_impl.put("a1/upload.jpg", b"\xff\xd8 first")
+    await blobs_impl.put("a1/upload.jpg", b"\xff\xd8 second")
+    assert await blobs_impl.get("a1/upload.jpg") == b"\xff\xd8 second"
+
+
+async def test_missing_blob_is_file_not_found(blobs_impl):
+    with pytest.raises(FileNotFoundError):
+        await blobs_impl.get("nope/upload.jpg")
+
+
+async def test_delete_prefix_removes_one_audit_only(blobs_impl):
+    for key in ("a1/upload.jpg", "a1/processed.png", "a10/upload.jpg"):
+        await blobs_impl.put(key, b"x")
+    await blobs_impl.delete_prefix("a1/")
+    for key in ("a1/upload.jpg", "a1/processed.png"):
+        with pytest.raises(FileNotFoundError):
+            await blobs_impl.get(key)
+    assert await blobs_impl.get("a10/upload.jpg") == b"x"  # `a1/` must not match `a10/`
+    await blobs_impl.delete_prefix("a1/")  # idempotent
+
+
+@pytest.mark.parametrize("key", ["../escape", "/abs", "a/../../x", ""])
+async def test_unsafe_keys_are_rejected(blobs_impl, key):
+    with pytest.raises(ValueError):
+        await blobs_impl.put(key, b"x")
+
+
+def test_s3_url_must_name_a_bucket():
+    for bad in ("https://bucket/x", "s3://", "bills"):
+        with pytest.raises(ValueError, match="s3://bucket"):
+            S3BlobStore.from_url(bad)

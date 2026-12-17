@@ -16,7 +16,7 @@
 | **Privacy & security** | EXIF/GPS stripped in the browser and again on the server; magic-byte sniffing, pixel caps, streaming size limits, rate limiting; PII redacted before any LLM call; CSP and security headers |
 | **Quality** | 83 pytest tests (93% branch coverage) including Hypothesis property tests, mypy `--strict`, ruff, Vitest, ESLint; extraction eval and OpenAPI→TypeScript contract checks in CI |
 | **Full stack** | Next.js 16 (App Router, TypeScript, Tailwind v4), FastAPI with a lifespan composition root, uv lockfile, multi-stage non-root Docker images |
-| **Scaling** | Postgres (audit records with compare-and-set transitions, LangGraph checkpoints, checksummed migrations) and Redis (Streams event log, cache, shared rate limits), selected by config; proven by a two-instance integration test ([ADR 0005](docs/adr/0005-postgres-and-redis-adapters.md)) |
+| **Scaling** | Postgres (audit records with compare-and-set transitions, LangGraph checkpoints, checksummed migrations), Redis (Streams event log, cache, shared rate limits) and S3/R2 images, selected by config; proven by a two-instance integration test ([ADR 0005](docs/adr/0005-postgres-and-redis-adapters.md), [0006](docs/adr/0006-s3-blob-store.md)) |
 
 Full design: **[docs/DESIGN.md](docs/DESIGN.md)**
 
@@ -74,7 +74,7 @@ docker compose up -d db redis
 ```powershell
 $env:HISAAB_TEST_DATABASE_URL="postgresql://hisaab:hisaab-local-only@localhost:5432/hisaab"; $env:HISAAB_TEST_REDIS_URL="redis://localhost:6379/0"; uv run pytest
 ```
-To run the API against them, set `HISAAB_DATABASE_URL` / `HISAAB_REDIS_URL` in `.env`. On Windows, psycopg's async mode needs the selector loop: add `--loop asyncio:SelectorEventLoop` to the uvicorn command.
+To run the API against them, set `HISAAB_DATABASE_URL` / `HISAAB_REDIS_URL` in `.env`. For several instances, also set `HISAAB_BLOB_URL=s3://bucket/prefix` (S3, or R2/MinIO with `HISAAB_S3_ENDPOINT_URL`) so every instance sees the same images; S3 tests run on in-process moto and need no setup. On Windows, psycopg's async mode needs the selector loop: add `--loop asyncio:SelectorEventLoop` to the uvicorn command.
 
 ### Using real models
 Copy `.env.example` to `.env`, set `HISAAB_DEMO_MODE=false`, and add a provider key. Gemini's free tier is available in Pakistan. LiteLLM model IDs are set in config, so any provider can be swapped in. Install [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) for local OCR; without it, the pipeline falls back to the vision model.
@@ -90,7 +90,7 @@ apps/api/app
   tariffs/    versioned tariff engine + YAML data
   privacy/    PII redaction
   api/        FastAPI routes (upload, SSE, resume), middleware, rate limiting
-  infra/      protocols + adapters: in-memory, Postgres (repository, migrations), Redis (event log, cache, rate limit)
+  infra/      protocols + adapters: in-memory, Postgres (repository, migrations), Redis (event log, cache, rate limit), S3 (images)
   core/       settings, JSON logging, problem+json errors, Decimal money
   container.py  composition root built in the app lifespan
 apps/web/src  Next.js app: upload (client-side compression), live audit trace, field confirmation

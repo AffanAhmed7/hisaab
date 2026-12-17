@@ -1,4 +1,5 @@
-"""Postgres and Redis adapters, and two API instances sharing them (skip without services)."""
+"""Postgres, Redis and S3 adapters, and two API instances sharing all three
+(skip without Postgres/Redis; S3 is in-process moto)."""
 
 from __future__ import annotations
 
@@ -14,7 +15,6 @@ from asgi_lifespan import LifespanManager
 from app.core.config import Settings
 from app.core.errors import RateLimited
 from app.infra import postgres
-from app.infra.blobs import MemoryBlobStore
 from app.main import create_app
 from tests.conftest import TEST_REDIS_URL
 from tests.test_api import parse_sse
@@ -76,7 +76,7 @@ async def test_rate_limit_is_shared_across_instances(redis_client, key_prefix):
 # ------------------------------------------------------------------ distributed deployment
 
 
-def _settings(pg_url: str) -> Settings:
+def _settings(pg_url: str, blob_url: str, s3_endpoint: str) -> Settings:
     return Settings(
         env="test",
         demo_mode=True,
@@ -86,13 +86,16 @@ def _settings(pg_url: str) -> Settings:
         rate_limit_per_minute=1000,
         database_url=pg_url,
         redis_url=TEST_REDIS_URL,
+        blob_url=blob_url,
+        s3_endpoint_url=s3_endpoint,
+        s3_region="us-east-1",
         _env_file=None,
     )  # type: ignore[call-arg]
 
 
 @asynccontextmanager
-async def instance(settings: Settings, blobs: MemoryBlobStore) -> AsyncIterator[Any]:
-    app = create_app(settings, blobs=blobs)
+async def instance(settings: Settings) -> AsyncIterator[Any]:
+    app = create_app(settings)  # every store comes from settings: nothing injected
     async with LifespanManager(app, startup_timeout=30) as manager:
         transport = httpx.ASGITransport(app=manager.app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -101,9 +104,11 @@ async def instance(settings: Settings, blobs: MemoryBlobStore) -> AsyncIterator[
 
 
 @pytest.fixture
-async def two_instances(pg_url, redis_client) -> AsyncIterator[tuple[Any, Any]]:
-    blobs = MemoryBlobStore()  # object storage stand-in, shared like S3 would be
-    async with instance(_settings(pg_url), blobs) as a, instance(_settings(pg_url), blobs) as b:
+async def two_instances(
+    pg_url, redis_client, s3_bucket, s3_endpoint
+) -> AsyncIterator[tuple[Any, Any]]:
+    settings = _settings(pg_url, s3_bucket, s3_endpoint)
+    async with instance(settings) as a, instance(settings) as b:
         yield a, b
 
 
@@ -165,7 +170,7 @@ async def test_readiness_checks_every_service(two_instances):
     a, _ = two_instances
     r = await a.get("/ready")
     assert r.status_code == 200
-    assert r.json()["checks"] == {"postgres": "ok", "redis": "ok"}
+    assert r.json()["checks"] == {"blobs": "ok", "postgres": "ok", "redis": "ok"}
 
     async def down() -> None:
         raise ConnectionError
@@ -173,3 +178,20 @@ async def test_readiness_checks_every_service(two_instances):
     a.container.health_checks["redis"] = down
     r = await a.get("/ready")
     assert r.status_code == 503 and "redis" in r.json()["detail"]
+
+
+async def test_photo_uploaded_on_one_instance_is_swept_by_another(two_instances):
+    import cv2
+    import numpy as np
+
+    a, b = two_instances
+    photo = cv2.imencode(".jpg", np.full((800, 600, 3), 230, np.uint8))[1].tobytes()
+    r = await a.post("/api/audits", files={"bill": ("bill.jpg", photo, "image/jpeg")})
+    audit_id = r.json()["audit_id"]
+    await a.container.runner.wait(audit_id)
+    assert await b.container.blobs.get(f"{audit_id}/upload.jpg")  # B reads what A stored
+    assert await b.container.blobs.get(f"{audit_id}/processed.png")
+
+    assert await b.container.runner.sweep(ttl_s=-1) == 1  # B cleans up A's audit, images too
+    with pytest.raises(FileNotFoundError):
+        await a.container.blobs.get(f"{audit_id}/upload.jpg")

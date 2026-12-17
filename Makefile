@@ -6,7 +6,7 @@ UV  := cd $(API) && uv
 .PHONY: install dev-api dev-web services check check-api check-web test eval contract docker
 
 install:            ## Install both apps from their lockfiles
-	$(UV) sync --extra sqlite --extra postgres --extra redis
+	$(UV) sync --extra sqlite --extra postgres --extra redis --extra s3
 	cd $(WEB) && npm ci
 
 dev-api:            ## API on :8000 with reload

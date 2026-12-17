@@ -18,7 +18,7 @@ from app.agents.runner import AuditRunner
 from app.api.ratelimit import InMemoryRateLimiter, RateLimiter
 from app.core.config import Settings
 from app.infra.audits import AuditRepository, InMemoryAuditRepository
-from app.infra.blobs import BlobStore, LocalFileBlobStore
+from app.infra.blobs import BlobStore, LocalFileBlobStore, S3BlobStore
 from app.infra.cache import Cache, TTLCache
 from app.infra.event_log import EventLog, InMemoryEventLog
 from app.llm.explainer import Explainer, LiteLLMExplainer, TemplateExplainer
@@ -34,7 +34,7 @@ HealthCheck = Callable[[], Awaitable[None]]
 
 def _require(extra: str, setting: str) -> None:
     """Turn a missing optional dependency into an instruction, at startup."""
-    module = {"postgres": "psycopg", "redis": "redis.asyncio"}[extra]
+    module = {"postgres": "psycopg", "redis": "redis.asyncio", "s3": "obstore"}[extra]
     try:
         __import__(module)
     except ImportError as e:
@@ -95,8 +95,16 @@ async def build_container(
     settings: Settings, *, blobs: BlobStore | None = None
 ) -> AsyncIterator[Container]:
     tariffs = TariffRegistry.from_dir()  # fail fast on bad tariff data
-    blobs = blobs or LocalFileBlobStore(settings.blob_dir)
     checks: dict[str, HealthCheck] = {}
+    if blobs is None:
+        if settings.blob_url:
+            _require("s3", "HISAAB_BLOB_URL")
+            s3 = S3BlobStore.from_url(
+                settings.blob_url, endpoint=settings.s3_endpoint_url, region=settings.s3_region
+            )
+            blobs, checks["blobs"] = s3, s3.ping
+        else:
+            blobs = LocalFileBlobStore(settings.blob_dir)
 
     async with contextlib.AsyncExitStack() as stack:
         # ---- Postgres: audit records (+ checkpoints, below)
@@ -139,10 +147,11 @@ async def build_container(
             cache = TTLCache(settings.extraction_cache_ttl_s)
             limiter = InMemoryRateLimiter(settings.rate_limit_per_minute)
 
-        if bool(settings.database_url) != bool(settings.redis_url):
+        shared = [bool(settings.database_url), bool(settings.redis_url), bool(settings.blob_url)]
+        if any(shared) and not all(shared):
             log.warning(
-                "only one of database_url/redis_url is set: audits can't move between instances; "
-                "run a single instance or configure both"
+                "database_url, redis_url and blob_url are not all set: audits can't move "
+                "between instances; run a single instance or configure all three"
             )
 
         extractor, explainer = _llm(settings, cache)
@@ -180,6 +189,7 @@ async def build_container(
                 "audits": type(audits).__name__,
                 "events": type(events).__name__,
                 "checkpointer": settings.resolved_checkpointer_url,
+                "blobs": type(blobs).__name__,
             },
         )
 

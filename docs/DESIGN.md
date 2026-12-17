@@ -126,11 +126,12 @@ POST /resume ─► AuditRunner.resume(Command(resume=…)) ─► same task mod
 | `EventLog` | `publish / subscribe(after) / forget` | in-memory, `asyncio.Condition` fan-out | **Redis Streams** (`XADD 0-*`, `XREAD BLOCK`) |
 | `Cache` | `get / set` | in-memory TTL + LRU | **Redis** `SET EX` |
 | `RateLimiter` | `check(key)` | in-memory sliding window | **Redis** sorted-set sliding window |
-| `BlobStore` | `put / get / delete_prefix` | memory, local files (atomic writes, path-escape checks) | local files today; S3 / R2 next |
+| `BlobStore` | `put / get / delete_prefix` | memory, local files (atomic writes, path-escape checks) | **S3 / R2 / MinIO** via obstore ([ADR 0006](adr/0006-s3-blob-store.md)) |
 
 Adapters are chosen by configuration: `HISAAB_DATABASE_URL` switches on Postgres (records +
 checkpoints, migrations applied at startup under an advisory lock) and `HISAAB_REDIS_URL` switches
-on Redis. `/ready` probes whichever are configured; `/health` stays a pure liveness check.
+on Redis, and `HISAAB_BLOB_URL` (`s3://bucket/prefix`) switches images to object storage. `/ready`
+probes whichever are configured; `/health` stays a pure liveness check.
 
 All of it is wired once in a **composition root** (`app/container.py`) inside the FastAPI lifespan;
 `create_app(settings)` is a factory, so tests build isolated apps with fake stores and no globals.

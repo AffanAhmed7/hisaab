@@ -51,7 +51,12 @@ class Settings(BaseSettings):
     database_url: str | None = None  # postgresql://user:pass@host:5432/db
     db_pool_max: int = Field(default=10, ge=1)
     redis_url: str | None = None  # redis://host:6379/0
-    blob_dir: Path = Path("var/blobs")
+    blob_dir: Path = Path("var/blobs")  # used when blob_url is unset
+    # Shared image storage: s3://bucket[/prefix]. Credentials come from the standard AWS_* env vars
+    # (or an instance role), never from HISAAB_ settings.
+    blob_url: str | None = None
+    s3_endpoint_url: str | None = None  # R2: https://<account>.r2.cloudflarestorage.com
+    s3_region: str | None = None  # R2: "auto"
     checkpointer_url: str = "auto"  # auto | memory | sqlite:///path.db | postgres
     audit_ttl_s: int = 6 * 3600  # how long audits, events and images are kept
     extraction_cache_ttl_s: int = 7 * 24 * 3600

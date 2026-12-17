@@ -41,8 +41,8 @@ reset per process.
 
 ## Consequences
 - Horizontal scaling works for the audit lifecycle. Two gaps remain, both behind protocols:
-  - Blobs are still local files. Nodes after the human-review step don't read images, so resumes
-    work, but each instance sweeps only its own files. Next step: an S3/R2 `BlobStore`.
+  - ~~Blobs are still local files; each instance sweeps only its own.~~ Resolved by the S3 blob
+    store ([ADR 0006](0006-s3-blob-store.md)).
   - A process crash (not a graceful shutdown) leaves its in-flight audits `running` until the TTL
     sweep. A lease/heartbeat column, or a real task queue, would reclaim them sooner.
 - Each SSE subscriber holds one Redis connection while blocked on `XREAD`. That is fine at this

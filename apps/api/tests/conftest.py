@@ -154,3 +154,38 @@ async def redis_client() -> AsyncIterator[Any]:
 def key_prefix() -> str:
     """Unique Redis key namespace per test, so tests never see each other's data."""
     return f"test:{uuid.uuid4().hex[:8]}:"
+
+
+# ------------------------------------------------------------------ S3 (moto, in-process)
+# Unlike Postgres/Redis, S3 tests never skip: moto serves the S3 API from a thread.
+@pytest.fixture(scope="session")
+def s3_endpoint() -> Iterator[str]:
+    from moto.server import ThreadedMotoServer
+
+    with pytest.MonkeyPatch.context() as mp:
+        # Fake credentials for the S3 client; obstore reads the standard AWS_* variables.
+        mp.setenv("AWS_ACCESS_KEY_ID", "test")
+        mp.setenv("AWS_SECRET_ACCESS_KEY", "test")
+        server = ThreadedMotoServer(ip_address="127.0.0.1", port=0, verbose=False)
+        server.start()
+        host, port = server.get_host_and_port()
+        try:
+            yield f"http://{host}:{port}"
+        finally:
+            server.stop()
+
+
+@pytest.fixture
+def s3_bucket(s3_endpoint: str) -> str:
+    """A fresh bucket per test; returns its s3:// URL (with a key prefix, as in production)."""
+    import boto3
+
+    name = f"hisaab-test-{uuid.uuid4().hex[:10]}"
+    boto3.client(
+        "s3",
+        endpoint_url=s3_endpoint,
+        region_name="us-east-1",
+        aws_access_key_id="test",
+        aws_secret_access_key="test",
+    ).create_bucket(Bucket=name)
+    return f"s3://{name}/hisaab"
