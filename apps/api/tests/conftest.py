@@ -25,12 +25,12 @@ from app.tariffs import TariffRegistry
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def pytest_asyncio_loop_factories(config: Any, item: Any) -> Any:
-    """psycopg's async mode can't use Windows' default Proactor loop; use the Selector loop there.
-    (Production runs on Linux, where this hook changes nothing.)"""
-    if sys.platform == "win32":
+if sys.platform == "win32":
+    # psycopg's async mode can't use Windows' default Proactor loop, so tests use the Selector
+    # loop there. Defined only on Windows: pytest-asyncio rejects a hook that returns None, and
+    # Linux (CI, production) needs no override.
+    def pytest_asyncio_loop_factories(config: Any, item: Any) -> Any:
         return {"selector": asyncio.SelectorEventLoop}
-    return None
 
 
 SAMPLE = Path(__file__).parent.parent / "app" / "fixtures" / "sample_bill_lesco.json"
