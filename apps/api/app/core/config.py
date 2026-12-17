@@ -46,9 +46,14 @@ class Settings(BaseSettings):
     stored_image_max_edge: int = 3000
 
     # --- Pipeline infrastructure ---
+    # Unset URLs mean in-process adapters (one instance). Set both for a multi-instance deployment:
+    # Postgres holds audit records + LangGraph checkpoints, Redis the event log, cache and limits.
+    database_url: str | None = None  # postgresql://user:pass@host:5432/db
+    db_pool_max: int = Field(default=10, ge=1)
+    redis_url: str | None = None  # redis://host:6379/0
     blob_dir: Path = Path("var/blobs")
-    checkpointer_url: str = "memory"  # memory | sqlite:///path.db
-    audit_ttl_s: int = 6 * 3600  # how long finished audits stay in memory
+    checkpointer_url: str = "auto"  # auto | memory | sqlite:///path.db | postgres
+    audit_ttl_s: int = 6 * 3600  # how long audits, events and images are kept
     extraction_cache_ttl_s: int = 7 * 24 * 3600
 
     # --- Abuse protection ---
@@ -67,6 +72,12 @@ class Settings(BaseSettings):
     @property
     def fallback_model_list(self) -> list[str]:
         return [m.strip() for m in self.fallback_models.split(",") if m.strip()]
+
+    @property
+    def resolved_checkpointer_url(self) -> str:
+        if self.checkpointer_url != "auto":
+            return self.checkpointer_url
+        return "postgres" if self.database_url else "memory"
 
     @property
     def max_upload_bytes(self) -> int:

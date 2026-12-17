@@ -45,6 +45,10 @@ class RateLimited(AppError):
     status, code = 429, "rate_limited"
 
 
+class ServiceUnavailable(AppError):
+    status, code = 503, "service_unavailable"
+
+
 def _problem(status: int, code: str, detail: str, request: Request) -> JSONResponse:
     return JSONResponse(
         status_code=status,

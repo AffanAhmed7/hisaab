@@ -30,5 +30,6 @@ the agent's lifetime equal to one TCP connection:
 - Reconnecting is free and lossless; any number of tabs can watch one audit.
 - The client is a pure reducer over an append-only stream, which made it easy to unit-test and
   idempotent under replays.
-- In-memory stores mean a single API process. Horizontal scaling needs the Redis/Postgres adapters
-  (Phase 2), and a real task queue if audits must survive a process restart.
+- In-memory stores mean a single API process. The Postgres and Redis adapters
+  ([ADR 0005](0005-postgres-and-redis-adapters.md)) remove that limit; a real task queue is still
+  needed if in-flight audits must survive a process crash.

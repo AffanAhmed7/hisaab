@@ -129,6 +129,6 @@ def test_openapi_exports_event_schemas(client):
     assert {"AuditEvent", "FindingEvent", "DoneEvent", "InterruptEvent"} <= set(schemas)
 
 
-@pytest.mark.parametrize("path", ["/health", "/api/rules"])
+@pytest.mark.parametrize("path", ["/health", "/ready", "/api/rules"])
 def test_meta_endpoints(client, path):
     assert client.get(path).status_code == 200

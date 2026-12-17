@@ -1,8 +1,9 @@
 """Runs audits as background tasks, decoupled from HTTP connections (ADR 0004).
 
 - start/resume spawn a task that streams the graph and publishes typed events to the EventLog.
-- Status is the single source of truth for what may happen next (resume only when WAITING),
-  and transitions happen synchronously before any await, so two requests can't double-run.
+- Status is the single source of truth for what may happen next (resume only when WAITING).
+  Every change is an atomic compare-and-set in the repository, so two requests can't double-run
+  an audit, even on different API instances.
 - Expired audits are swept: events, blobs and repository records are dropped.
 """
 
@@ -56,9 +57,11 @@ class AuditRunner:
         return {"configurable": {"thread_id": audit_id}}
 
     # ------------------------------------------------------------------ commands
-    def start(self, rec: AuditRecord) -> None:
-        if rec.status is not AuditStatus.QUEUED:
-            raise Conflict(f"audit is {rec.status}, cannot start")
+    async def start(self, rec: AuditRecord) -> None:
+        if not await self.audits.transition(
+            rec.id, AuditStatus.RUNNING, expect={AuditStatus.QUEUED}
+        ):
+            raise Conflict("audit has already started")
         graph_input = {
             "audit_id": rec.id,
             "language": rec.language,
@@ -67,17 +70,17 @@ class AuditRunner:
         }
         self._spawn(rec.id, graph_input)
 
-    def resume(self, audit_id: str, corrections: dict[str, Any]) -> None:
-        rec = self.audits.get(audit_id)
-        if rec is None:
-            raise NotFound("audit not found")
-        if rec.status is not AuditStatus.WAITING:
+    async def resume(self, audit_id: str, corrections: dict[str, Any]) -> None:
+        if not await self.audits.transition(
+            audit_id, AuditStatus.RUNNING, expect={AuditStatus.WAITING}
+        ):
+            rec = await self.audits.get(audit_id)
+            if rec is None:
+                raise NotFound("audit not found")
             raise Conflict(f"audit is {rec.status}, nothing to resume")
         self._spawn(audit_id, Command(resume={"corrections": corrections}))
 
     def _spawn(self, audit_id: str, graph_input: Any) -> None:
-        # Synchronous check-and-set: no await between them, so no race on a single event loop.
-        self.audits.set_status(audit_id, AuditStatus.RUNNING)
         task = asyncio.create_task(self._run(audit_id, graph_input), name=f"audit:{audit_id}")
         self._tasks[audit_id] = task
 
@@ -103,15 +106,16 @@ class AuditRunner:
                     for intr in chunk["__interrupt__"]:
                         await self.events.publish(audit_id, InterruptEvent(**intr.value))
             if interrupted:
-                self.audits.set_status(audit_id, AuditStatus.WAITING)
+                await self.audits.transition(
+                    audit_id, AuditStatus.WAITING, expect={AuditStatus.RUNNING}
+                )
                 return
             state = await self.graph.aget_state(cfg)
+            await self.audits.transition(audit_id, AuditStatus.DONE, expect={AuditStatus.RUNNING})
             await self.events.publish(audit_id, DoneEvent(summary=build_summary(state.values)))
-            self.audits.set_status(audit_id, AuditStatus.DONE)
             log.info("audit finished", extra={"llm_cost_usd": state.values.get("llm_cost_usd")})
         except asyncio.CancelledError:
-            self.audits.set_status(audit_id, AuditStatus.FAILED)
-            raise
+            raise  # shutdown() records the failure and tells subscribers
         except ExtractionFailed as e:
             await self._fail(
                 audit_id,
@@ -126,7 +130,7 @@ class AuditRunner:
 
     async def _fail(self, audit_id: str, code: str, message: str, exc: Exception) -> None:
         log.error("audit failed", exc_info=exc, extra={"code": code})
-        self.audits.set_status(audit_id, AuditStatus.FAILED)
+        await self.audits.transition(audit_id, AuditStatus.FAILED)
         await self.events.publish(audit_id, ErrorEvent(code=code, message=message))
 
     # ------------------------------------------------------------------ lifecycle
@@ -136,17 +140,31 @@ class AuditRunner:
             await asyncio.shield(t)
 
     async def sweep(self, ttl_s: float) -> int:
-        expired = [r for r in self.audits.expired(ttl_s) if r.id not in self._tasks]
-        for rec in expired:
-            self.events.forget(rec.id)
-            await self.blobs.delete_prefix(f"{rec.id}/")
+        expired = [i for i in await self.audits.expired(ttl_s) if i not in self._tasks]
+        for audit_id in expired:
+            await self.events.forget(audit_id)
+            await self.blobs.delete_prefix(f"{audit_id}/")
             if hasattr(self.graph.checkpointer, "adelete_thread"):
-                await self.graph.checkpointer.adelete_thread(rec.id)  # type: ignore[union-attr]
-            self.audits.delete(rec.id)
+                await self.graph.checkpointer.adelete_thread(audit_id)  # type: ignore[union-attr]
+            await self.audits.delete(audit_id)
         return len(expired)
 
     async def shutdown(self) -> None:
-        tasks = list(self._tasks.values())
-        for t in tasks:
+        """Cancel in-flight audits and say so: subscribers (possibly on other instances, with a
+        shared event log) get a terminal error instead of waiting forever."""
+        tasks = dict(self._tasks)
+        for t in tasks.values():
             t.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+        for audit_id in tasks:
+            try:
+                await self.audits.transition(audit_id, AuditStatus.FAILED)
+                await self.events.publish(
+                    audit_id,
+                    ErrorEvent(
+                        code="interrupted",
+                        message="The server restarted while checking this bill. Please start again.",
+                    ),
+                )
+            except Exception:  # stores may already be closing; never block shutdown
+                log.warning("could not record interrupted audit", extra={"audit_id": audit_id})

@@ -119,13 +119,18 @@ GET  /events ◄── SSE (id = seq) ◄── EventLog.subscribe(after=Last-Ev
 POST /resume ─► AuditRunner.resume(Command(resume=…)) ─► same task model, same event log
 ```
 
-| Component | Protocol | Today | Phase 2 adapter |
+| Component | Protocol | Single process (default) | Multi-instance ([ADR 0005](adr/0005-postgres-and-redis-adapters.md)) |
 |---|---|---|---|
-| `BlobStore` | `put / get / delete_prefix` | memory, local files (atomic writes, path-escape checks) | S3 / R2 |
-| `EventLog` | `publish / subscribe(after) / forget` | in-memory, `asyncio.Condition` fan-out | Redis Streams |
-| `AuditRepository` | `create / get / set_status / expired` | in-memory | Postgres |
-| `Cache` | `get / set` (TTL + LRU) | in-memory | Redis |
-| Checkpointer | LangGraph saver | `InMemorySaver`, optional SQLite | `PostgresSaver` |
+| `AuditRepository` | `create / get / transition (CAS) / expired / delete` | in-memory | **Postgres** (conditional `UPDATE`) |
+| Checkpointer | LangGraph saver | `InMemorySaver`, optional SQLite | **`AsyncPostgresSaver`** on the same pool |
+| `EventLog` | `publish / subscribe(after) / forget` | in-memory, `asyncio.Condition` fan-out | **Redis Streams** (`XADD 0-*`, `XREAD BLOCK`) |
+| `Cache` | `get / set` | in-memory TTL + LRU | **Redis** `SET EX` |
+| `RateLimiter` | `check(key)` | in-memory sliding window | **Redis** sorted-set sliding window |
+| `BlobStore` | `put / get / delete_prefix` | memory, local files (atomic writes, path-escape checks) | local files today; S3 / R2 next |
+
+Adapters are chosen by configuration: `HISAAB_DATABASE_URL` switches on Postgres (records +
+checkpoints, migrations applied at startup under an advisory lock) and `HISAAB_REDIS_URL` switches
+on Redis. `/ready` probes whichever are configured; `/health` stays a pure liveness check.
 
 All of it is wired once in a **composition root** (`app/container.py`) inside the FastAPI lifespan;
 `create_app(settings)` is a factory, so tests build isolated apps with fake stores and no globals.
@@ -254,6 +259,17 @@ id: 41  event: error      data: {"type":"error","code":"extraction_failed","mess
 - **Duplicate bills** are fetched only for the user's own reference number, when they ask. No bulk scraping.
 
 ## 12. Data model (Postgres)
+
+**Implemented** (`apps/api/app/infra/migrations/`, applied at startup):
+
+```
+schema_migrations(version pk, checksum, applied_at)        -- migration runner bookkeeping
+audits(id pk, status CHECK (…), language, disco_hint, image_key, created_at, updated_at)
+  index (updated_at)                                        -- TTL sweeps
+checkpoints, checkpoint_blobs, checkpoint_writes, …        -- owned by LangGraph's AsyncPostgresSaver
+```
+
+**Planned** (accounts, history and RAG):
 
 ```
 users(id, phone, locale, created_at)

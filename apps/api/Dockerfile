@@ -11,11 +11,11 @@ WORKDIR /app
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
-    uv sync --locked --no-dev --extra sqlite --no-install-project
+    uv sync --locked --no-dev --extra postgres --extra redis --no-install-project
 COPY pyproject.toml uv.lock ./
 COPY app ./app
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --extra sqlite --no-editable
+    uv sync --locked --no-dev --extra postgres --extra redis --no-editable
 
 FROM python:3.12-slim AS runtime
 RUN apt-get update \

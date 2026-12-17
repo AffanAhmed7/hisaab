@@ -21,7 +21,9 @@ from app.main import create_app
 def main() -> None:
     out = Path(sys.argv[1] if len(sys.argv) > 1 else "openapi.json")
     app = create_app(Settings(env="test", _env_file=None))  # type: ignore[call-arg]
-    out.write_text(json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    out.write_text(
+        json.dumps(app.openapi(), indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n"
+    )
     print(f"wrote {out}")
 
 

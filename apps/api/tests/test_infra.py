@@ -67,10 +67,10 @@ def make_runner(extractor, registry):
 
 async def test_runner_publishes_friendly_error_on_failure(registry):
     runner, audits, events, _ = make_runner(FailingExtractor(), registry)
-    rec = audits.create(language="English", disco_hint=None, image_key=None)
-    runner.start(rec)
+    rec = await audits.create(language="English", disco_hint=None, image_key=None)
+    await runner.start(rec)
     await runner.wait(rec.id)
-    assert audits.get(rec.id).status is AuditStatus.FAILED
+    assert (await audits.get(rec.id)).status is AuditStatus.FAILED
     last = [e async for _, e in events.subscribe(rec.id)][-1]
     assert isinstance(last, ErrorEvent) and last.code == "extraction_failed"
     assert "unreadable" not in last.message  # internals never leak to users
@@ -78,12 +78,12 @@ async def test_runner_publishes_friendly_error_on_failure(registry):
 
 async def test_sweep_drops_expired_audits(registry):
     runner, audits, _, blobs = make_runner(FixtureExtractor(), registry)
-    rec = audits.create(language="English", disco_hint=None, image_key=None)
+    rec = await audits.create(language="English", disco_hint=None, image_key=None)
     await blobs.put(f"{rec.id}/upload.jpg", b"x")
-    runner.start(rec)
+    await runner.start(rec)
     await runner.wait(rec.id)
     assert await runner.sweep(ttl_s=-1) == 1
-    assert audits.get(rec.id) is None
+    assert await audits.get(rec.id) is None
     with pytest.raises(FileNotFoundError):
         await blobs.get(f"{rec.id}/upload.jpg")
 
@@ -94,11 +94,11 @@ async def test_shutdown_cancels_running_audits(registry):
             await asyncio.sleep(10)
 
     runner, audits, *_ = make_runner(SlowExtractor(), registry)
-    rec = audits.create(language="English", disco_hint=None, image_key=None)
-    runner.start(rec)
+    rec = await audits.create(language="English", disco_hint=None, image_key=None)
+    await runner.start(rec)
     await asyncio.sleep(0.05)
     await runner.shutdown()
-    assert audits.get(rec.id).status is AuditStatus.FAILED
+    assert (await audits.get(rec.id)).status is AuditStatus.FAILED
 
 
 async def test_litellm_explainer_streams_and_records_cost(monkeypatch, sample_bill):

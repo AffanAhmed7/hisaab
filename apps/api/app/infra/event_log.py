@@ -5,8 +5,8 @@ dropped connection resumes via the standard `Last-Event-ID` header with nothing 
 duplicated, and any number of tabs can watch the same audit. The pipeline never depends on
 a client being connected.
 
-Production: a Redis Streams adapter (XADD / XREAD BLOCK with ids) implements the same protocol
-for multi-instance deployments.
+Adapters: `InMemoryEventLog` (single process) and `RedisEventLog` (`app/infra/redis.py`,
+Redis Streams) for multi-instance deployments.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from app.schemas.events import TERMINAL_EVENTS
 class EventLog(Protocol):
     async def publish(self, audit_id: str, event: BaseModel) -> int: ...
     def subscribe(self, audit_id: str, after: int = 0) -> AsyncIterator[tuple[int, BaseModel]]: ...
-    def forget(self, audit_id: str) -> None: ...
+    async def forget(self, audit_id: str) -> None: ...
 
 
 @dataclass
@@ -77,5 +77,5 @@ class InMemoryEventLog:
             if finished and idx >= len(s.events):
                 return
 
-    def forget(self, audit_id: str) -> None:
+    async def forget(self, audit_id: str) -> None:
         self._streams.pop(audit_id, None)

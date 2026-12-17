@@ -1,13 +1,22 @@
 # Local stack: `docker compose up --build`.
-# Postgres + Redis are only started with `--profile phase2`, when their adapters land.
+# The API keeps audit records + LangGraph checkpoints in Postgres and the event log, cache and
+# rate limits in Redis, so `docker compose up --scale api=2` (behind a proxy) shares everything.
 services:
   api:
     build: ./apps/api
     env_file:
       - path: .env
         required: false
+    environment:
+      HISAAB_DATABASE_URL: postgresql://hisaab:${POSTGRES_PASSWORD:-hisaab-local-only}@db:5432/hisaab
+      HISAAB_REDIS_URL: redis://redis:6379/0
     ports: ["8000:8000"]
     volumes: [apidata:/data]
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     restart: unless-stopped
 
   web:
@@ -22,7 +31,6 @@ services:
     restart: unless-stopped
 
   db:
-    profiles: [phase2]
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: hisaab
@@ -35,9 +43,12 @@ services:
       interval: 5s
 
   redis:
-    profiles: [phase2]
     image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]  # ephemeral: TTL'd data only
     ports: ["127.0.0.1:6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
 
 volumes:
   apidata:

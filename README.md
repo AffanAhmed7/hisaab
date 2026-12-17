@@ -16,6 +16,7 @@
 | **Privacy & security** | EXIF/GPS stripped in the browser and again on the server; magic-byte sniffing, pixel caps, streaming size limits, rate limiting; PII redacted before any LLM call; CSP and security headers |
 | **Quality** | 83 pytest tests (93% branch coverage) including Hypothesis property tests, mypy `--strict`, ruff, Vitest, ESLint; extraction eval and OpenAPI→TypeScript contract checks in CI |
 | **Full stack** | Next.js 16 (App Router, TypeScript, Tailwind v4), FastAPI with a lifespan composition root, uv lockfile, multi-stage non-root Docker images |
+| **Scaling** | Postgres (audit records with compare-and-set transitions, LangGraph checkpoints, checksummed migrations) and Redis (Streams event log, cache, shared rate limits), selected by config; proven by a two-instance integration test ([ADR 0005](docs/adr/0005-postgres-and-redis-adapters.md)) |
 
 Full design: **[docs/DESIGN.md](docs/DESIGN.md)**
 
@@ -60,10 +61,20 @@ npm run check
 ```
 With `make` available: `make check`. After changing an API model, run `make contract` to regenerate `openapi.json` and the TypeScript types.
 
-**Docker**
+**Docker** (API, web, Postgres and Redis)
 ```powershell
 docker compose up --build
 ```
+
+### Postgres and Redis
+Without `HISAAB_DATABASE_URL` and `HISAAB_REDIS_URL` everything runs in-process. To use real services (and to run the integration tests):
+```powershell
+docker compose up -d db redis
+```
+```powershell
+$env:HISAAB_TEST_DATABASE_URL="postgresql://hisaab:hisaab-local-only@localhost:5432/hisaab"; $env:HISAAB_TEST_REDIS_URL="redis://localhost:6379/0"; uv run pytest
+```
+To run the API against them, set `HISAAB_DATABASE_URL` / `HISAAB_REDIS_URL` in `.env`. On Windows, psycopg's async mode needs the selector loop: add `--loop asyncio:SelectorEventLoop` to the uvicorn command.
 
 ### Using real models
 Copy `.env.example` to `.env`, set `HISAAB_DEMO_MODE=false`, and add a provider key. Gemini's free tier is available in Pakistan. LiteLLM model IDs are set in config, so any provider can be swapped in. Install [Tesseract](https://github.com/UB-Mannheim/tesseract/wiki) for local OCR; without it, the pipeline falls back to the vision model.
@@ -79,7 +90,7 @@ apps/api/app
   tariffs/    versioned tariff engine + YAML data
   privacy/    PII redaction
   api/        FastAPI routes (upload, SSE, resume), middleware, rate limiting
-  infra/      blob store, event log, audit repository, cache (protocols + in-memory)
+  infra/      protocols + adapters: in-memory, Postgres (repository, migrations), Redis (event log, cache, rate limit)
   core/       settings, JSON logging, problem+json errors, Decimal money
   container.py  composition root built in the app lifespan
 apps/web/src  Next.js app: upload (client-side compression), live audit trace, field confirmation
@@ -90,6 +101,6 @@ docs/         design doc, ADRs
 
 ## Status
 
-Phase 0 (scaffold) and the hardening pass are complete. See the roadmap in [DESIGN.md §17](docs/DESIGN.md#17-roadmap). Tariff values are only partly verified; unverified rates are reported as such, never guessed.
+Phase 0 (scaffold), the hardening pass and the Postgres/Redis adapters (Phase 2) are complete. See the roadmap in [DESIGN.md §17](docs/DESIGN.md#17-roadmap). Tariff values are only partly verified; unverified rates are reported as such, never guessed.
 
 *Hisaab gives information, not legal advice.*

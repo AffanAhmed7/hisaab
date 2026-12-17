@@ -71,7 +71,7 @@ async def create_audit(
     language: Annotated[Language, Form()] = "English",
     disco: Annotated[Disco | None, Form()] = None,
 ) -> CreatedAudit:
-    c.limiter.check(client_key(request))
+    await c.limiter.check(client_key(request))
     audit_id = new_audit_id()
     image_key = None
     if bill is not None:
@@ -87,13 +87,13 @@ async def create_audit(
             raise UnsupportedMedia(str(e)) from e
         image_key = f"{audit_id}/upload.jpg"
         await c.blobs.put(image_key, clean)  # original (with EXIF/GPS) is never stored
-    rec = c.audits.create(
+    rec = await c.audits.create(
         audit_id=audit_id,
         language=language,
         disco_hint=disco.value if disco else None,
         image_key=image_key,
     )
-    c.runner.start(rec)
+    await c.runner.start(rec)
     return CreatedAudit(
         audit_id=rec.id, status=AuditStatus.RUNNING, events_url=f"/api/audits/{rec.id}/events"
     )
@@ -115,7 +115,7 @@ async def audit_events(
     last_event_id: Annotated[int | None, Header(alias="Last-Event-ID")] = None,
     after: Annotated[int | None, Query(ge=0, description="Fallback for Last-Event-ID")] = None,
 ) -> EventSourceResponse:
-    if c.audits.get(audit_id) is None:
+    if await c.audits.get(audit_id) is None:
         raise NotFound("audit not found")
     start = last_event_id if last_event_id is not None else (after or 0)
 
@@ -139,7 +139,7 @@ async def audit_events(
 
 @router.post("/{audit_id}/resume", status_code=202, response_model=CreatedAudit)
 async def resume_audit(audit_id: str, body: ResumeBody, c: ContainerDep) -> CreatedAudit:
-    c.runner.resume(audit_id, body.corrections)
+    await c.runner.resume(audit_id, body.corrections)
     return CreatedAudit(
         audit_id=audit_id, status=AuditStatus.RUNNING, events_url=f"/api/audits/{audit_id}/events"
     )
@@ -147,7 +147,7 @@ async def resume_audit(audit_id: str, body: ResumeBody, c: ContainerDep) -> Crea
 
 @router.get("/{audit_id}", response_model=AuditSnapshot)
 async def get_audit(audit_id: str, c: ContainerDep) -> AuditSnapshot:
-    rec = c.audits.get(audit_id)
+    rec = await c.audits.get(audit_id)
     if rec is None:
         raise NotFound("audit not found")
     values = (await c.graph.aget_state(c.runner.config(audit_id))).values or {}

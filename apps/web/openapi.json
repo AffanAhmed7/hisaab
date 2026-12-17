@@ -491,6 +491,27 @@
         "title": "ProgressEvent",
         "type": "object"
       },
+      "Ready": {
+        "properties": {
+          "checks": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Checks",
+            "type": "object"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "checks"
+        ],
+        "title": "Ready",
+        "type": "object"
+      },
       "ResumeBody": {
         "properties": {
           "corrections": {
@@ -866,6 +887,31 @@
           }
         },
         "summary": "Health",
+        "tags": [
+          "meta"
+        ]
+      }
+    },
+    "/ready": {
+      "get": {
+        "description": "Readiness for load balancers: every configured backing service answers within 2 s.\nLiveness (`/health`) deliberately doesn't check them, so a Redis blip doesn't restart pods.",
+        "operationId": "ready_ready_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Ready"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "503": {
+            "description": "A dependency is down"
+          }
+        },
+        "summary": "Ready",
         "tags": [
           "meta"
         ]

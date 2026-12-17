@@ -1,11 +1,17 @@
-"""Audit records (status + metadata). In-memory now; a Postgres repository implements the same
-protocol in Phase 2 (see docs/DESIGN.md §12)."""
+"""Audit records: status + metadata. The status column is the single source of truth for what may
+happen next, so every change goes through `transition`, an atomic compare-and-set. That keeps two
+resume requests from double-running an audit even when they reach different API instances.
+
+Adapters: `InMemoryAuditRepository` (single process) and `PostgresAuditRepository`
+(`app/infra/postgres.py`).
+"""
 
 from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import dataclass, field
+from collections.abc import Collection
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Protocol
 
@@ -18,7 +24,7 @@ class AuditStatus(StrEnum):
     FAILED = "failed"
 
 
-@dataclass
+@dataclass(frozen=True, slots=True)
 class AuditRecord:
     id: str
     language: str
@@ -30,7 +36,7 @@ class AuditRecord:
 
 
 class AuditRepository(Protocol):
-    def create(
+    async def create(
         self,
         *,
         language: str,
@@ -38,10 +44,21 @@ class AuditRepository(Protocol):
         image_key: str | None,
         audit_id: str | None = None,
     ) -> AuditRecord: ...
-    def get(self, audit_id: str) -> AuditRecord | None: ...
-    def set_status(self, audit_id: str, status: AuditStatus) -> None: ...
-    def expired(self, ttl_s: float) -> list[AuditRecord]: ...
-    def delete(self, audit_id: str) -> None: ...
+
+    async def get(self, audit_id: str) -> AuditRecord | None: ...
+
+    async def transition(
+        self, audit_id: str, to: AuditStatus, *, expect: Collection[AuditStatus] | None = None
+    ) -> bool:
+        """Set `to` only if the current status is in `expect` (any status when None).
+        Returns False if the audit doesn't exist or is in another status."""
+        ...
+
+    async def expired(self, ttl_s: float, *, limit: int = 500) -> list[str]:
+        """Ids of audits not updated for `ttl_s` seconds, oldest first."""
+        ...
+
+    async def delete(self, audit_id: str) -> None: ...
 
 
 def new_audit_id() -> str:
@@ -49,10 +66,13 @@ def new_audit_id() -> str:
 
 
 class InMemoryAuditRepository:
+    """Single-process adapter. Methods never await internally, so each call is atomic on the
+    event loop: the compare-and-set in `transition` can't interleave with another."""
+
     def __init__(self) -> None:
         self._items: dict[str, AuditRecord] = {}
 
-    def create(
+    async def create(
         self,
         *,
         language: str,
@@ -69,16 +89,24 @@ class InMemoryAuditRepository:
         self._items[rec.id] = rec
         return rec
 
-    def get(self, audit_id: str) -> AuditRecord | None:
+    async def get(self, audit_id: str) -> AuditRecord | None:
         return self._items.get(audit_id)
 
-    def set_status(self, audit_id: str, status: AuditStatus) -> None:
-        rec = self._items[audit_id]
-        rec.status, rec.updated = status, time.time()
+    async def transition(
+        self, audit_id: str, to: AuditStatus, *, expect: Collection[AuditStatus] | None = None
+    ) -> bool:
+        rec = self._items.get(audit_id)
+        if rec is None or (expect is not None and rec.status not in expect):
+            return False
+        self._items[audit_id] = replace(rec, status=to, updated=time.time())
+        return True
 
-    def expired(self, ttl_s: float) -> list[AuditRecord]:
+    async def expired(self, ttl_s: float, *, limit: int = 500) -> list[str]:
         cutoff = time.time() - ttl_s
-        return [r for r in self._items.values() if r.updated < cutoff]
+        old = sorted(
+            (r for r in self._items.values() if r.updated < cutoff), key=lambda r: r.updated
+        )
+        return [r.id for r in old[:limit]]
 
-    def delete(self, audit_id: str) -> None:
+    async def delete(self, audit_id: str) -> None:
         self._items.pop(audit_id, None)

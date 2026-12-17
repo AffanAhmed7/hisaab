@@ -9,18 +9,18 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 
 from app.agents.checkpointer import open_checkpointer
 from app.agents.graph import AuditGraph, Deps, build_graph
 from app.agents.runner import AuditRunner
-from app.api.ratelimit import RateLimiter
+from app.api.ratelimit import InMemoryRateLimiter, RateLimiter
 from app.core.config import Settings
-from app.infra.audits import InMemoryAuditRepository
+from app.infra.audits import AuditRepository, InMemoryAuditRepository
 from app.infra.blobs import BlobStore, LocalFileBlobStore
-from app.infra.cache import TTLCache
-from app.infra.event_log import InMemoryEventLog
+from app.infra.cache import Cache, TTLCache
+from app.infra.event_log import EventLog, InMemoryEventLog
 from app.llm.explainer import Explainer, LiteLLMExplainer, TemplateExplainer
 from app.llm.extractor import CachedExtractor, Extractor, FixtureExtractor, LiteLLMExtractor
 from app.rules import RuleContext
@@ -29,20 +29,35 @@ from app.tariffs import TariffRegistry
 log = logging.getLogger(__name__)
 SWEEP_INTERVAL_S = 300
 
+HealthCheck = Callable[[], Awaitable[None]]
+
+
+def _require(extra: str, setting: str) -> None:
+    """Turn a missing optional dependency into an instruction, at startup."""
+    module = {"postgres": "psycopg", "redis": "redis.asyncio"}[extra]
+    try:
+        __import__(module)
+    except ImportError as e:
+        raise RuntimeError(
+            f"{setting} is set but the '{extra}' extra isn't installed: uv sync --extra {extra}"
+        ) from e
+
 
 @dataclass
 class Container:
     settings: Settings
     tariffs: TariffRegistry
     blobs: BlobStore
-    events: InMemoryEventLog
-    audits: InMemoryAuditRepository
+    events: EventLog
+    audits: AuditRepository
     graph: AuditGraph
     runner: AuditRunner
     limiter: RateLimiter
+    # name → probe; /ready runs them all. Empty when everything is in-process.
+    health_checks: dict[str, HealthCheck] = field(default_factory=dict)
 
 
-def _llm(settings: Settings, cache: TTLCache) -> tuple[Extractor, Explainer]:
+def _llm(settings: Settings, cache: Cache) -> tuple[Extractor, Explainer]:
     if settings.demo_mode:
         return FixtureExtractor(), TemplateExplainer(delay_s=settings.demo_token_delay_s)
     fallbacks, timeout, retries = (
@@ -81,18 +96,68 @@ async def build_container(
 ) -> AsyncIterator[Container]:
     tariffs = TariffRegistry.from_dir()  # fail fast on bad tariff data
     blobs = blobs or LocalFileBlobStore(settings.blob_dir)
-    events, audits = InMemoryEventLog(), InMemoryAuditRepository()
-    extractor, explainer = _llm(settings, TTLCache(settings.extraction_cache_ttl_s))
-    if not settings.demo_mode:
-        _configure_tracing()
-    rules = RuleContext(
-        tariffs=tariffs,
-        protected_threshold_units=settings.protected_threshold_units,
-        protected_lookback_months=settings.protected_lookback_months,
-        max_billing_days=settings.max_billing_days,
-        estimated_reading_run=settings.estimated_reading_run,
-    )
-    async with open_checkpointer(settings.checkpointer_url) as saver:
+    checks: dict[str, HealthCheck] = {}
+
+    async with contextlib.AsyncExitStack() as stack:
+        # ---- Postgres: audit records (+ checkpoints, below)
+        pool = None
+        audits: AuditRepository
+        if settings.database_url:
+            _require("postgres", "HISAAB_DATABASE_URL")
+            from app.infra.postgres import PostgresAuditRepository, migrate, open_pool
+
+            pool = await stack.enter_async_context(
+                open_pool(settings.database_url, max_size=settings.db_pool_max)
+            )
+            await migrate(pool)
+            pg = PostgresAuditRepository(pool)
+            audits, checks["postgres"] = pg, pg.ping
+        else:
+            audits = InMemoryAuditRepository()
+
+        # ---- Redis: event log, extraction cache, rate limits
+        events: EventLog
+        cache: Cache
+        limiter: RateLimiter
+        if settings.redis_url:
+            _require("redis", "HISAAB_REDIS_URL")
+            from app.infra.redis import (
+                RedisCache,
+                RedisEventLog,
+                RedisRateLimiter,
+                open_redis,
+                ping,
+            )
+
+            r = await stack.enter_async_context(open_redis(settings.redis_url))
+            events = RedisEventLog(r, ttl_s=settings.audit_ttl_s)
+            cache = RedisCache(r, ttl_s=settings.extraction_cache_ttl_s)
+            limiter = RedisRateLimiter(r, settings.rate_limit_per_minute)
+            checks["redis"] = lambda: ping(r)
+        else:
+            events = InMemoryEventLog()
+            cache = TTLCache(settings.extraction_cache_ttl_s)
+            limiter = InMemoryRateLimiter(settings.rate_limit_per_minute)
+
+        if bool(settings.database_url) != bool(settings.redis_url):
+            log.warning(
+                "only one of database_url/redis_url is set: audits can't move between instances; "
+                "run a single instance or configure both"
+            )
+
+        extractor, explainer = _llm(settings, cache)
+        if not settings.demo_mode:
+            _configure_tracing()
+        rules = RuleContext(
+            tariffs=tariffs,
+            protected_threshold_units=settings.protected_threshold_units,
+            protected_lookback_months=settings.protected_lookback_months,
+            max_billing_days=settings.max_billing_days,
+            estimated_reading_run=settings.estimated_reading_run,
+        )
+        saver = await stack.enter_async_context(
+            open_checkpointer(settings.resolved_checkpointer_url, pool=pool)
+        )
         graph = build_graph(
             Deps(
                 extractor=extractor,
@@ -107,27 +172,31 @@ async def build_container(
         )
         runner = AuditRunner(graph, events, audits, blobs)
         container = Container(
-            settings,
-            tariffs,
-            blobs,
-            events,
-            audits,
-            graph,
-            runner,
-            RateLimiter(settings.rate_limit_per_minute),
+            settings, tariffs, blobs, events, audits, graph, runner, limiter, checks
+        )
+        log.info(
+            "container ready",
+            extra={
+                "audits": type(audits).__name__,
+                "events": type(events).__name__,
+                "checkpointer": settings.resolved_checkpointer_url,
+            },
         )
 
         async def sweeper() -> None:
             while True:
                 await asyncio.sleep(SWEEP_INTERVAL_S)
-                if n := await runner.sweep(settings.audit_ttl_s):
-                    log.info("swept expired audits", extra={"count": n})
+                try:
+                    if n := await runner.sweep(settings.audit_ttl_s):
+                        log.info("swept expired audits", extra={"count": n})
+                except Exception:  # a transient DB/Redis error must not kill the sweeper
+                    log.exception("sweep failed")
 
         sweep_task = asyncio.create_task(sweeper(), name="audit-sweeper")
         try:
             yield container
         finally:
             sweep_task.cancel()
-            await runner.shutdown()
             with contextlib.suppress(asyncio.CancelledError):
                 await sweep_task
+            await runner.shutdown()  # before the stack closes Redis/Postgres
