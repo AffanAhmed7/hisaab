@@ -1,0 +1,18 @@
+# SYNTHETIC tariff for tests only. Not real rates.
+name: test-a
+effective_from: 2025-01-01
+effective_to: 2025-06-30
+source_url: https://example.test/tariff-a
+verified: full
+categories:
+  domestic_protected:
+    method: single_slab
+    slabs:
+      - { upto: 100, rate: 10.0, verified: true }
+      - { upto: 200, rate: 15.0, verified: true }
+  domestic_unprotected:
+    method: telescopic
+    slabs:
+      - { upto: 100, rate: 20.0, verified: true }
+      - { upto: 200, rate: 30.0, verified: true }
+      - { upto: null, rate: 40.0, verified: true }

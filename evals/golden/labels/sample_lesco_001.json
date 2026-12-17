@@ -1,0 +1,43 @@
+{
+  "_comment": "SYNTHETIC sample bill for demo mode and tests. Not a real consumer. Amounts are illustrative.",
+  "disco": "LESCO",
+  "reference_number": null,
+  "tariff_code": "A-1a(01)",
+  "is_protected": false,
+  "sanctioned_load_kw": 3.0,
+  "meter_multiplier": 1.0,
+  "reading_date_previous": "2025-08-03",
+  "reading_date_present": "2025-09-10",
+  "issue_date": "2025-09-13",
+  "due_date": "2025-09-24",
+  "previous_reading": 10450,
+  "present_reading": 10693,
+  "units_billed": 243,
+  "charges": [
+    { "code": "energy", "label": "COST OF ELECTRICITY", "amount": 8505.0 },
+    { "code": "fpa", "label": "FUEL PRICE ADJUSTMENT", "amount": 450.0 },
+    { "code": "electricity_duty", "label": "ELECTRICITY DUTY", "amount": 127.58 },
+    { "code": "gst", "label": "GST", "amount": 1640.0 }
+  ],
+  "total_current": 10722.58,
+  "total_payable": 10722.58,
+  "history": [
+    { "month": "2024-09", "units": 231 },
+    { "month": "2024-10", "units": 176 },
+    { "month": "2024-11", "units": 121 },
+    { "month": "2024-12", "units": 98 },
+    { "month": "2025-01", "units": 104 },
+    { "month": "2025-02", "units": 112 },
+    { "month": "2025-03", "units": 139 },
+    { "month": "2025-04", "units": 180 },
+    { "month": "2025-05", "units": 180 },
+    { "month": "2025-06", "units": 180 },
+    { "month": "2025-07", "units": 196 },
+    { "month": "2025-08", "units": 189 }
+  ],
+  "field_confidence": {
+    "present_reading": 93,
+    "previous_reading": 91,
+    "units_billed": 62
+  }
+}

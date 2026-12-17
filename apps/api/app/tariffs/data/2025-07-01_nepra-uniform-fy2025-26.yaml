@@ -1,0 +1,34 @@
+# NEPRA uniform tariff, FY2025-26 (domestic only, partial).
+# RULE: only fill a rate after checking it against the official NEPRA/Power Division
+# notification. Unknown rates stay null so the engine reports "unverified" instead of guessing.
+name: nepra-uniform-fy2025-26
+effective_from: 2025-07-01
+effective_to: null
+source_url: https://www.thenews.com.pk/print/1326089-nepra-issues-countrywide-uniform-tariff-for-fy25-26
+verified: partial
+notes: >
+  Rates below marked verified were taken from press coverage of the NEPRA notification
+  (The News, July 2025) and must be re-checked against the SRO before Phase 2.
+  Slab method (single_slab vs telescopic) is NOT yet verified for either category.
+  Fixed charges reported later in 2025 are not yet included.
+categories:
+  domestic_protected:
+    method: single_slab
+    method_verified: false
+    fixed_charge_pkr: null
+    slabs:
+      - { upto: 100, rate: 10.54, verified: true, source: "The News 2025-07" }
+      - { upto: 200, rate: 13.01, verified: true, source: "The News 2025-07" }
+  domestic_unprotected:
+    method: single_slab
+    method_verified: false
+    fixed_charge_pkr: null
+    slabs:
+      - { upto: 100, rate: null }
+      - { upto: 200, rate: 28.91, verified: true, source: "The News 2025-07" }
+      - { upto: 300, rate: null }
+      - { upto: 400, rate: null }
+      - { upto: 500, rate: null }
+      - { upto: 600, rate: null }
+      - { upto: 700, rate: null }
+      - { upto: null, rate: null }

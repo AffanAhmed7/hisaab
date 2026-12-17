@@ -1,0 +1,44 @@
+# Local stack: `docker compose up --build`.
+# Postgres + Redis are only started with `--profile phase2`, when their adapters land.
+services:
+  api:
+    build: ./apps/api
+    env_file:
+      - path: .env
+        required: false
+    ports: ["8000:8000"]
+    volumes: [apidata:/data]
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./apps/web
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
+    ports: ["3000:3000"]
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    profiles: [phase2]
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: hisaab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hisaab-local-only}
+      POSTGRES_DB: hisaab
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hisaab"]
+      interval: 5s
+
+  redis:
+    profiles: [phase2]
+    image: redis:7-alpine
+    ports: ["127.0.0.1:6379:6379"]
+
+volumes:
+  apidata:
+  pgdata:
