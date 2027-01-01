@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Multi-stage: resolve deps with uv from the lockfile, ship only the venv + Tesseract.
 
-FROM ghcr.io/astral-sh/uv:0.13 AS uv
+FROM ghcr.io/astral-sh/uv:0.14 AS uv
 
 FROM python:3.12-slim AS build
 COPY --from=uv /uv /usr/local/bin/uv
